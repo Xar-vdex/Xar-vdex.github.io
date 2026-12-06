@@ -324,23 +324,27 @@
         else if (d.type === 'vc_state') onState(d);
         else if (d.type === 'vc_roster_req') { bc({ type: 'vc_state', nick: VXState.user.nickname, mic: VC.micOn, cam: VC.camOn, screen: VC.screenOn }); learnPeer(d); }
     }
-    const origConnect = VXNetwork.prototype.connect;
-    VXNetwork.prototype.connect = function (url) {
-        const r = origConnect.call(this, url);
-        const s = VXState.network.socket;
-        if (s && !s.dataset.vcHook5) {
-            s.dataset.vcHook5 = '1';
-            s.addEventListener('message', onWs);
-            s.addEventListener('open', () => {
-                if (VC.room) setTimeout(() => {
-                    bc({ type: 'vc_join', nick: VXState.user.nickname });
-                    bc({ type: 'vc_roster_req', nick: VXState.user.nickname });
-                    bc({ type: 'vc_ping', nick: VXState.user.nickname, mic: VC.micOn });
-                }, 2200);
-            });
-        }
-        return r;
+  
+const origConnect = VXNetwork.prototype.connect;
+VXNetwork.prototype.connect = function (url) {
+    const r = origConnect.call(this, url);
+    const hook = () => {
+        const s = VXState.network && VXState.network.socket;
+        if (!s) { setTimeout(hook, 100); return; }
+        if (s.dataset.vcHook5) return;
+        s.dataset.vcHook5 = '1';
+        s.addEventListener('message', onWs);
+        s.addEventListener('open', () => {
+            if (VC.room) setTimeout(() => {
+                bc({ type: 'vc_join', nick: VXState.user.nickname });
+                bc({ type: 'vc_roster_req', nick: VXState.user.nickname });
+                bc({ type: 'vc_ping', nick: VXState.user.nickname, mic: VC.micOn });
+            }, 2200);
+        });
     };
+    hook();
+    return r;
+};
     window.addEventListener('beforeunload', () => { if (VC.room) bc({ type: 'vc_bye' }); });
 
     // ---------- управление ----------
