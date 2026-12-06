@@ -1,15 +1,9 @@
-// ===================== VDEX VOICE · SUBCHANNELS v5 =====================
-// ПОЧИНКА ЗВОНКОВ (сравнено с рабочим оригиналом и v4):
-// 1) Glare: раньше оффер на пару могли создать ОБА пира (vc_join с двух сторон) ->
-//    оба rollback -> медиа не текло. Теперь на каждую пару офферит только один узел:
-//    тот, чей uid лексикографически МЕНЬШЕ (ensureLink), второй только отвечает.
-// 2) Порядок входа больше не важен: ensureLink срабатывает на vc_join / vc_state /
-//    vc_roster_req и добирает связи ретраями каждые 5 сек (до 8 попыток),
-//    при ice failed пир пересоздаётся и дозвон повторяется.
-// 3) NAT: добавлены резервные TURN (openrelay + freeturn, udp/tcp/tls) поверх STUN.
-// 4) Автоплей/громкость_remote-аудио принудительные + resume по жесту.
-// ОСТАЛЬНОЕ КАК В v4: подканал строкой ПОД каналом (активный раскрыт), цвета из темы
-// пользователя, док, сцена с 7 контролами, значка наушников в левой полосе нет.
+// ===================== VDEX VOICE · SUBCHANNELS v6 =====================
+// Сигнализация = твой рабочий оригинал (vc_join -> один offer -> answer).
+// ПОЧИНКА КРАХА: флаг вешается обычным свойством сокета (__vcvHook), НЕ dataset
+// (у WebSocket нет dataset — именно на этом падали v4/v5 и моя заплатка).
+// Подканал строкой ПОД каналом, активный канал раскрыт сам, цвета из темы,
+// значка наушников в левой полосе нет, док держит голос при переключении чатов.
 // <script src="vx-voice.js" defer></script>
 (function () {
     const ICE = {
@@ -19,16 +13,14 @@
             { urls: 'stun:stun2.l.google.com:19302' },
             { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
             { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-            { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
-            { urls: 'turn:freeturn.net:3478', username: 'free', credential: 'free' },
-            { urls: 'turn:freeturn.net:5349?transport=tcp', username: 'free', credential: 'free' }
+            { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
         ],
         iceCandidatePoolSize: 8
     };
     const DEFAULT_ROOMS = ['VOICE_LOUNGE', 'DEV_TALK'];
     const LS_VOL = 'vx_vc_vol', LS_DEAF = 'vx_vc_deaf';
     const VC = {
-        room: null, pcs: {}, senders: {}, remote: {}, roster: {}, linked: {}, restarts: {}, tries: {},
+        room: null, pcs: {}, senders: {}, remote: {}, roster: {}, linked: {}, restarts: {},
         local: null, camStream: null, screenStream: null,
         micOn: true, camOn: false, screenOn: false,
         vol: parseFloat(localStorage.getItem(LS_VOL) || '1'),
@@ -36,7 +28,7 @@
     };
     const PRES = {};
     const openSet = new Set();
-    let pingIV = null, pruneIV = null, linkIV = null, decoT = null, modal = null;
+    let pingIV = null, pruneIV = null, decoT = null, modal = null;
 
     const style = document.createElement('style');
     style.textContent = `
@@ -106,7 +98,6 @@
         VXApp.Network.transmit(obj);
     };
     const roomCount = r => Object.keys(PRES[r] || {}).length;
-    const iAmOfferer = uid => myUid() < uid;
 
     function ensureAudio() {
         document.querySelectorAll('audio[id^="vc-audio-"]').forEach(a => {
@@ -117,7 +108,7 @@
     document.addEventListener('pointerdown', ensureAudio, true);
     document.addEventListener('keydown', ensureAudio, true);
 
-    // ---------- соединения ----------
+    // ---------- соединения (поток сигналов = рабочий оригинал) ----------
     function currentVideoTrack() {
         if (VC.screenOn && VC.screenStream) return VC.screenStream.getVideoTracks()[0];
         if (VC.camOn && VC.camStream) return VC.camStream.getVideoTracks()[0];
@@ -126,10 +117,6 @@
     function pushVideoTrack() {
         const tr = currentVideoTrack();
         Object.values(VC.senders).forEach(s => { try { s.replaceTrack(tr); } catch (e) {} });
-    }
-    function peerOk(uid) {
-        const pc = VC.pcs[uid];
-        return pc && (pc.connectionState === 'connected' || pc.connectionState === 'completed');
     }
     function createPC(uid) {
         if (VC.pcs[uid]) return VC.pcs[uid];
@@ -152,62 +139,28 @@
             ensureAudio();
             renderTiles();
         };
-        pc.onconnectionstatechange = () => {
-            const s = pc.connectionState;
-            if (VC.roster[uid]) {
-                VC.roster[uid].conn = (s === 'connected' || s === 'completed') ? 'ok' : (s === 'failed' ? 'fail' : 'wait');
-                if (s === 'connected' || s === 'completed') {
-                    if (!VC.linked[uid]) { VC.linked[uid] = true; VXApp.UI.showToast('🔗 Голос связан: ' + (VC.roster[uid].nick || uid), 'info'); }
-                    VC.tries[uid] = 0;
-                }
-                if (s === 'failed') {
-                    VC.linked[uid] = false;
-                    try { pc.close(); } catch (e) {}
-                    delete VC.pcs[uid]; delete VC.senders[uid];
-                    if (iAmOfferer(uid)) ensureLink(uid, true);
-                }
-            }
-            renderTiles();
-        };
         pc.oniceconnectionstatechange = () => {
             const s = pc.iceConnectionState;
-            if (VC.roster[uid]) VC.roster[uid].conn = (s === 'connected' || s === 'completed') ? 'ok' : (s === 'failed' ? 'fail' : VC.roster[uid].conn || 'wait');
-            if (s === 'failed' && !VC.restarts[uid]) {
-                VC.restarts[uid] = true;
-                try { pc.restartIce(); } catch (e) {}
-                setTimeout(() => { VC.restarts[uid] = false; }, 5000);
+            if (VC.roster[uid]) {
+                VC.roster[uid].conn = (s === 'connected' || s === 'completed') ? 'ok' : (s === 'failed' ? 'fail' : 'wait');
+                if ((s === 'connected' || s === 'completed') && !VC.linked[uid]) {
+                    VC.linked[uid] = true;
+                    VXApp.UI.showToast('🔗 Голос связан: ' + (VC.roster[uid].nick || uid), 'info');
+                }
+                if (s === 'failed' && !VC.restarts[uid]) {
+                    VC.restarts[uid] = true;
+                    try { pc.restartIce(); } catch (e) {}
+                    setTimeout(() => { VC.restarts[uid] = false; }, 5000);
+                }
             }
             renderTiles();
         };
         return pc;
     }
-    // ЕДИНСТВЕННЫЙ дозвонщик на пару: uid меньше моего -> я офферю, ретраи до 8 раз
-    async function ensureLink(uid, force) {
-        if (!VC.room || uid === myUid() || !iAmOfferer(uid)) return;
-        if (!VC.roster[uid]) return;
-        if (peerOk(uid)) return;
-        if (!force && VC.pcs[uid] && VC.pcs[uid].connectionState === 'connecting' && (VC.tries[uid] || 0) < 2) return;
-        if ((VC.tries[uid] || 0) >= 8) return;
-        VC.tries[uid] = (VC.tries[uid] || 0) + 1;
-        try {
-            const pc = createPC(uid);
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            bc({ type: 'vc_offer', sdp: pc.localDescription }, uid);
-        } catch (e) {}
-    }
-    function startLinker() {
-        stopLinker();
-        linkIV = setInterval(() => {
-            if (!VC.room) return;
-            Object.keys(VC.roster).forEach(uid => { if (uid !== myUid() && iAmOfferer(uid) && !peerOk(uid)) ensureLink(uid); });
-        }, 5000);
-    }
-    function stopLinker() { clearInterval(linkIV); linkIV = null; }
     function removePeer(uid) {
         if (VC.pcs[uid]) { try { VC.pcs[uid].close(); } catch (e) {} delete VC.pcs[uid]; delete VC.senders[uid]; }
         if (VC.remote[uid]) { delete VC.remote[uid]; const a = document.getElementById('vc-audio-' + uid); if (a) a.remove(); }
-        delete VC.roster[uid]; delete VC.linked[uid]; delete VC.tries[uid];
+        delete VC.roster[uid]; delete VC.linked[uid];
         if (VC.room && PRES[VC.room]) delete PRES[VC.room][uid];
         renderTiles();
     }
@@ -218,7 +171,7 @@
         navigator.mediaDevices.getUserMedia({ audio: true, video: false }).then(stream => {
             VC.local = stream; VC.room = room;
             VC.micOn = true; VC.camOn = false; VC.screenOn = false;
-            VC.roster = {}; VC.linked = {}; VC.tries = {};
+            VC.roster = {}; VC.linked = {};
             VC.roster[myUid()] = { nick: VXState.user.nickname, mic: true, cam: false, screen: false };
             if (!PRES[room]) PRES[room] = {};
             PRES[room][myUid()] = { nick: VXState.user.nickname, mic: true, last: Date.now() };
@@ -227,15 +180,10 @@
             bc({ type: 'vc_join', nick: VXState.user.nickname });
             bc({ type: 'vc_roster_req', nick: VXState.user.nickname });
             bc({ type: 'vc_ping', nick: VXState.user.nickname, mic: true });
-            startPing(); startLinker();
+            startPing();
             renderDock(); decorate();
             if (openStage) openVC();
             VXApp.UI.showToast('🔊 Голосовой подканал: ' + room, 'info');
-            setTimeout(() => {
-                if (!VC.room || VC.room !== room) return;
-                const stuck = Object.keys(VC.roster).filter(u => u !== myUid() && !peerOk(u));
-                if (stuck.length) VXApp.UI.showToast('⚠ P2P до ' + stuck.length + ' узла(ов) не пробился: оба за NAT. Дозвон продолжится сам (TURN-резерв включён).', 'warn');
-            }, 12000);
         }).catch(e => VXApp.UI.showToast('Нет доступа к микрофону: ' + e.message, 'error'));
     }
     function leave(silent) {
@@ -248,8 +196,8 @@
         if (VC.screenStream) VC.screenStream.getTracks().forEach(t => t.stop());
         VC.local = VC.camStream = VC.screenStream = null;
         if (PRES[room]) delete PRES[room][myUid()];
-        VC.room = null; VC.roster = {}; VC.linked = {}; VC.tries = {};
-        stopPing(); stopLinker();
+        VC.room = null; VC.roster = {}; VC.linked = {};
+        stopPing();
         renderStageOrList(); renderDock(); decorate();
     }
     function startPing() {
@@ -259,18 +207,18 @@
     function stopPing() { clearInterval(pingIV); pingIV = null; }
 
     // ---------- сигнализация ----------
-    function learnPeer(d) {
-        if (!VC.room || d.vc !== VC.room || d.from === myUid()) return;
-        if (!VC.roster[d.from]) VC.roster[d.from] = { nick: d.nick || d.from, mic: true, cam: false, screen: false };
-        if (d.nick) VC.roster[d.from].nick = d.nick;
+    async function onJoin(d) {
+        VC.roster[d.from] = { nick: d.nick, mic: true, cam: false, screen: false };
         if (!PRES[d.vc]) PRES[d.vc] = {};
-        PRES[d.vc][d.from] = { nick: d.nick || d.from, mic: d.mic !== false, last: Date.now() };
-        ensureLink(d.from);
+        PRES[d.vc][d.from] = { nick: d.nick, mic: true, last: Date.now() };
         renderTiles(); decorate(); renderDock();
+        const pc = createPC(d.from);
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        bc({ type: 'vc_offer', sdp: offer }, d.from);
     }
     async function onOffer(d) {
         if (d.to !== myUid() && d.targetUid !== myUid()) return;
-        if (!VC.room || d.vc !== VC.room) return;
         let pc = VC.pcs[d.from];
         if (!pc) pc = createPC(d.from);
         if (pc.signalingState !== 'stable') { try { await pc.setLocalDescription({ type: 'rollback' }); } catch (e) {} }
@@ -278,7 +226,7 @@
             await pc.setRemoteDescription(new RTCSessionDescription(d.sdp));
             const ans = await pc.createAnswer();
             await pc.setLocalDescription(ans);
-            bc({ type: 'vc_answer', sdp: pc.localDescription }, d.from);
+            bc({ type: 'vc_answer', sdp: ans }, d.from);
         } catch (e) {}
     }
     async function onAnswer(d) {
@@ -292,8 +240,10 @@
         try { await VC.pcs[d.from].addIceCandidate(new RTCIceCandidate(d.candidate)); } catch (e) {}
     }
     function onState(d) {
-        learnPeer(d);
-        if (VC.roster[d.from]) { VC.roster[d.from].mic = d.mic; VC.roster[d.from].cam = d.cam; VC.roster[d.from].screen = d.screen; }
+        if (!VC.roster[d.from]) VC.roster[d.from] = { nick: d.nick || d.from, mic: true, cam: false, screen: false };
+        VC.roster[d.from].mic = d.mic; VC.roster[d.from].cam = d.cam; VC.roster[d.from].screen = d.screen;
+        if (d.nick) VC.roster[d.from].nick = d.nick;
+        if (PRES[d.vc] && PRES[d.vc][d.from]) { PRES[d.vc][d.from].mic = d.mic; PRES[d.vc][d.from].last = Date.now(); }
         renderTiles(); decorate(); renderDock();
     }
     function onWs(e) {
@@ -303,36 +253,31 @@
         if (d.type === 'vc_ping' && d.vc) {
             if (!PRES[d.vc]) PRES[d.vc] = {};
             PRES[d.vc][d.from] = { nick: d.nick || d.from, mic: d.mic !== false, last: Date.now() };
-            if (VC.room && d.vc === VC.room) learnPeer(d);
             decorate(); renderDock();
             if (modal && modal.classList.contains('active') && !VC.room) renderStageOrList();
             return;
         }
         if (d.type === 'vc_bye' && d.vc) {
             if (PRES[d.vc]) delete PRES[d.vc][d.from];
-            if (VC.room && d.vc === VC.room) removePeer(d.from);
             decorate(); renderDock();
             if (modal && modal.classList.contains('active') && !VC.room) renderStageOrList();
             return;
         }
         if (!VC.room || d.vc !== VC.room) return;
-        if (d.type === 'vc_join') { learnPeer(d); bc({ type: 'vc_state', nick: VXState.user.nickname, mic: VC.micOn, cam: VC.camOn, screen: VC.screenOn }); }
+        if (d.type === 'vc_join') onJoin(d);
         else if (d.type === 'vc_offer') onOffer(d);
         else if (d.type === 'vc_answer') onAnswer(d);
         else if (d.type === 'vc_ice') onIce(d);
         else if (d.type === 'vc_leave') { removePeer(d.from); decorate(); renderDock(); }
         else if (d.type === 'vc_state') onState(d);
-        else if (d.type === 'vc_roster_req') { bc({ type: 'vc_state', nick: VXState.user.nickname, mic: VC.micOn, cam: VC.camOn, screen: VC.screenOn }); learnPeer(d); }
+        else if (d.type === 'vc_roster_req') bc({ type: 'vc_state', nick: VXState.user.nickname, mic: VC.micOn, cam: VC.camOn, screen: VC.screenOn });
     }
-  
-const origConnect = VXNetwork.prototype.connect;
-VXNetwork.prototype.connect = function (url) {
-    const r = origConnect.call(this, url);
-    const hook = () => {
+    // ---------- БЕЗОПАСНЫЙ hook: обычное свойство сокета + ожидание его появления ----------
+    function hookSocket() {
         const s = VXState.network && VXState.network.socket;
-        if (!s) { setTimeout(hook, 100); return; }
-        if (s.dataset.vcHook5) return;
-        s.dataset.vcHook5 = '1';
+        if (!s) { setTimeout(hookSocket, 120); return; }
+        if (s.__vcvHook) return;
+        s.__vcvHook = true;
         s.addEventListener('message', onWs);
         s.addEventListener('open', () => {
             if (VC.room) setTimeout(() => {
@@ -341,10 +286,13 @@ VXNetwork.prototype.connect = function (url) {
                 bc({ type: 'vc_ping', nick: VXState.user.nickname, mic: VC.micOn });
             }, 2200);
         });
+    }
+    const origConnect = VXNetwork.prototype.connect;
+    VXNetwork.prototype.connect = function (url) {
+        const r = origConnect.call(this, url);
+        hookSocket();
+        return r;
     };
-    hook();
-    return r;
-};
     window.addEventListener('beforeunload', () => { if (VC.room) bc({ type: 'vc_bye' }); });
 
     // ---------- управление ----------
@@ -393,7 +341,7 @@ VXNetwork.prototype.connect = function (url) {
         ensureAudio(); syncControls();
     }
 
-    // ---------- подканал: строка ПОСЛЕ строки канала ----------
+    // ---------- подканалы слева ----------
     function decorate() {
         const chans = VXState.ui.channels || [];
         const byName = {};
@@ -524,6 +472,7 @@ VXNetwork.prototype.connect = function (url) {
             body.innerHTML = '<div style="font-size:11px;color:var(--vx-primary,#00ff41);opacity:.6;padding:6px 2px 10px;font-family:var(--font-mono);">Голос живёт подканалами: под каждым каналом слева строка «🔊 голосовой». Здесь — живые комнаты сети и запасные лаунжи.</div>';
             const rooms = {};
             DEFAULT_ROOMS.forEach(r => { rooms[r] = true; });
+            try { (JSON.parse(localStorage.getItem('vx_vc_rooms') || '[]') || []).forEach(r => { rooms[r] = true; }); } catch (e) {}
             Object.keys(PRES).forEach(r => { if (roomCount(r) > 0) rooms[r] = true; });
             Object.keys(rooms).forEach(r => {
                 const row = document.createElement('div');
@@ -535,6 +484,19 @@ VXNetwork.prototype.connect = function (url) {
                 row.appendChild(b);
                 body.appendChild(row);
             });
+            const add = document.createElement('button');
+            add.className = 'btn-modal btn-cancel'; add.innerText = '+ Создать комнату';
+            add.onclick = () => {
+                const n = prompt('Название комнаты (латиница, без пробелов):');
+                if (!n) return;
+                const id = n.trim().toUpperCase().replace(/\s+/g, '_');
+                if (!id) return;
+                let custom = [];
+                try { custom = JSON.parse(localStorage.getItem('vx_vc_rooms') || '[]'); } catch (e) {}
+                if (custom.indexOf(id) === -1) { custom.push(id); localStorage.setItem('vx_vc_rooms', JSON.stringify(custom)); }
+                renderStageOrList();
+            };
+            body.appendChild(add);
             return;
         }
         title.innerText = 'ГОЛОС: ' + VC.room;
