@@ -1,103 +1,65 @@
-// ===================== VDEX TWEAKS v3 (VXDMPACK) =====================
-// Всё, что было в v2 (ребрендинг, netmon, тосты, Xal), ПЛЮС пакет DM-CALLS:
-// чистка полосы и поиска, трубка+три точки в шапке ЛС, меню, блок, фикс reply-bar.
-// Переехало сюда, потому что tweaks.js гарантированно загружен на сайте.
+// ===================== VDEX TWEAKS v4 (VXDMPACK4) =====================
+// v2-функционал (ребрендинг, netmon, тосты, Xal) + DM-пакет с исправлениями:
+// 1) CALL_* комнаты скрыты из списка голосовых и закрыты для чужих (guard join).
+// 2) В пакетах звонка теперь есть from — ответ доходит до звонящего.
+// 3) Кнопки шапки ЛС следят за активным собеседником (dataset, без старых замыканий).
+// 4) Нормальные оверлеи «Принять/Отклонить» для звонка и приглашения в канал.
+// 5) Убрать тег vx-dmcall.js из index.html (файл не нужен, всё здесь).
 (function () {
-// ---------- стили панели слежения ----------
 const style = document.createElement('style');
 style.textContent = `#netmon { border-bottom: 1px solid var(--border-color); background: rgba(0,0,0,.25); padding: 8px 20px; display: flex; flex-direction: column; gap: 4px; font-family: var(--font-mono); font-size: 10px; color: #888; } .nm-row { display: flex; justify-content: space-between; gap: 10px; } .nm-label { color: #555; letter-spacing: 1px; }`;
 document.head.appendChild(style);
-// ---------- ребрендинг: VDEX + Xal v1 ----------
     const MAP = [
         [/VX_DATACENTER/g, 'VDEX'],
         [/VX_AI_ASSISTANT/g, 'Xal v1'],
         [/VX Neural Core v1\.0/g, 'Xal v1'],
         [/VX(?=[_ ])/g, 'VDEX']
     ];
-    function fixText(str) {
-        let out = str;
-        for (const [re, to] of MAP) out = out.replace(re, to);
-        return out;
-    }
+    function fixText(str) { let out = str; for (const [re, to] of MAP) out = out.replace(re, to); return out; }
     const BRAND_SELECTORS = '.srv-title, .auth-subtitle, .modal-title, .ai-welcome h3, .rp-header, .channels-header';
     function rebrand() {
         document.querySelectorAll(BRAND_SELECTORS).forEach(el => {
             const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
-            let n;
-            while ((n = walker.nextNode())) {
-                if (!n.nodeValue) continue;
-                const fixed = fixText(n.nodeValue);
-                if (fixed !== n.nodeValue) n.nodeValue = fixed;
-            }
+            let n; while ((n = walker.nextNode())) { if (!n.nodeValue) continue; const f = fixText(n.nodeValue); if (f !== n.nodeValue) n.nodeValue = f; }
         });
         document.title = fixText(document.title);
     }
-    // ---------- сетевые события в тосты, не в чат ----------
     const NET_RE = /КООРДИНАТ СЕРВЕРА|ПОДКЛЮЧЕНИЕ К УЗЛУ|HANDSHAKE|ПОТЕРЯ СВЯЗИ|СБОЙ ПОЛУЧЕНИЯ|ИСТОЧНИКИ МАЯКА|ПЕРЕЗАПУСК/;
     const origAppend = VXInterface.prototype.appendSystem;
     VXInterface.prototype.appendSystem = function (text) {
-        if (NET_RE.test(text)) {
-            const bad = /ПОТЕРЯ|СБОЙ|ИСТОЧНИКИ/.test(text);
-            VXApp.UI.showToast(text, bad ? 'warn' : 'info');
-            return;
-        }
+        if (NET_RE.test(text)) { const bad = /ПОТЕРЯ|СБОЙ|ИСТОЧНИКИ/.test(text); VXApp.UI.showToast(text, bad ? 'warn' : 'info'); return; }
         return origAppend.call(this, text);
     };
-    // ---------- слежение за сервером ----------
     const origStatus = VXInterface.prototype.setNetworkStatus;
-    VXInterface.prototype.setNetworkStatus = function (isOnline) {
-        VXState.network.connectedAt = isOnline ? Date.now() : null;
-        return origStatus.call(this, isOnline);
-    };
+    VXInterface.prototype.setNetworkStatus = function (isOnline) { VXState.network.connectedAt = isOnline ? Date.now() : null; return origStatus.call(this, isOnline); };
     const origHd = VXNetwork.prototype.handleDisconnect;
-    VXNetwork.prototype.handleDisconnect = function () {
-        VXState.network.reconnects = ((VXState.network.reconnects || 0) + 1);
-        return origHd.call(this);
-    };
+    VXNetwork.prototype.handleDisconnect = function () { VXState.network.reconnects = ((VXState.network.reconnects || 0) + 1); return origHd.call(this); };
     function buildNetMon() {
         const bar = document.querySelector('.server-status-bar');
         if (!bar || document.getElementById('netmon')) return;
         const mon = document.createElement('div');
         mon.id = 'netmon';
-        mon.innerHTML = '<div class="nm-row"><span class="nm-label">СЛЕЖЕНИЕ ЗА СЕРВЕРОМ</span><span id="nm-state">—</span></div>' +
-            '<div class="nm-row"><span class="nm-label">АПТАЙМ</span><span id="nm-uptime">--:--</span></div>' +
-            '<div class="nm-row"><span class="nm-label">РЕКОННЕКТЫ</span><span id="nm-reconnects">0</span></div>' +
-            '<div class="nm-row"><span class="nm-label">ОЧЕРЕДЬ ОТПРАВКИ</span><span id="nm-outbox">0</span></div>';
+        mon.innerHTML = '<div class="nm-row"><span class="nm-label">СЛЕЖЕНИЕ ЗА СЕРВЕРОМ</span><span id="nm-state">—</span></div><div class="nm-row"><span class="nm-label">АПТАЙМ</span><span id="nm-uptime">--:--</span></div><div class="nm-row"><span class="nm-label">РЕКОННЕКТЫ</span><span id="nm-reconnects">0</span></div><div class="nm-row"><span class="nm-label">ОЧЕРЕДЬ ОТПРАВКИ</span><span id="nm-outbox">0</span></div>';
         bar.parentNode.insertBefore(mon, bar.nextSibling);
         setInterval(() => {
-            const st = document.getElementById('nm-state');
-            if (!st) return;
+            const st = document.getElementById('nm-state'); if (!st) return;
             const on = VXState.network.isConnected;
             st.textContent = on ? 'ОНЛАЙН' : 'ОБРЫВ';
             st.style.color = on ? 'var(--vx-primary)' : 'var(--vx-danger)';
             const up = document.getElementById('nm-uptime');
-            if (VXState.network.connectedAt) {
-                const s = Math.floor((Date.now() - VXState.network.connectedAt) / 1000);
-                up.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
-            } else up.textContent = '--:--';
+            if (VXState.network.connectedAt) { const s = Math.floor((Date.now() - VXState.network.connectedAt) / 1000); up.textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); } else up.textContent = '--:--';
             document.getElementById('nm-reconnects').textContent = VXState.network.reconnects || 0;
             document.getElementById('nm-outbox').textContent = (VXState.network.outbox || []).length;
         }, 1000);
     }
-    // ---------- ИИ теперь зовут Xal v1 ----------
     const origAsk = VXLocalAI.prototype.ask;
-    VXLocalAI.prototype.ask = function (prompt) {
-        return origAsk.call(this, 'Ты — Xal v1, встроенный ИИ-ассистент мессенджера VDEX. Если спрашивают, как тебя зовут, отвечай: Xal v1.\n' + prompt);
-    };
+    VXLocalAI.prototype.ask = function (prompt) { return origAsk.call(this, 'Ты — Xal v1, встроенный ИИ-ассистент мессенджера VDEX. Если спрашивают, как тебя зовут, отвечай: Xal v1.\n' + prompt); };
     const origOpen = VXInterface.prototype.openModal;
-    VXInterface.prototype.openModal = function (id) {
-        const r = origOpen.call(this, id);
-        setTimeout(rebrand, 0);
-        return r;
-    };
+    VXInterface.prototype.openModal = function (id) { const r = origOpen.call(this, id); setTimeout(rebrand, 0); return r; };
     const origHist = VXAIInterface.prototype.renderHistory;
-    VXAIInterface.prototype.renderHistory = function () {
-        const r = origHist.call(this);
-        rebrand();
-        return r;
-    };
+    VXAIInterface.prototype.renderHistory = function () { const r = origHist.call(this); rebrand(); return r; };
 
-// ===================== DM CALLS PACK (VXDMPACK) =====================
+// ===================== DM CALLS PACK v4 =====================
 if (!window.__vxdmDone) {
     window.__vxdmDone = true;
     const LS_BLK = 'vx_blocked';
@@ -114,6 +76,7 @@ if (!window.__vxdmDone) {
         return String(ch.id).replace('private_', '');
     };
     const roomFor = uid => 'CALL_' + [me().uid, uid].sort().join('_');
+    const iAmInCallRoom = room => String(room).indexOf(me().uid) !== -1;
     const isBlocked = uid => rd(LS_BLK, []).indexOf(uid) !== -1;
 
     const st2 = document.createElement('style');
@@ -138,20 +101,41 @@ if (!window.__vxdmDone) {
 #vxd-ov .kv{display:flex;justify-content:space-between;font-size:11px;color:#9a9aa8;padding:4px 0;}
 #vxd-ov .kv b{color:#e0e0ea;}
 #vxd-ov .close{margin-top:8px;width:100%;padding:9px;border-radius:8px;border:1px solid var(--border-color,#333);background:transparent;color:#9a9aa8;cursor:pointer;}
+#vxd-ov .btnrow{display:flex;gap:8px;margin-top:10px;}
+#vxd-ov .btnrow button{flex:1;padding:11px;border-radius:9px;cursor:pointer;font-family:var(--font-mono);font-size:12px;letter-spacing:1px;}
+#vxd-ov .ok{border:1px solid var(--vx-primary,#00ff41);background:var(--vx-primary-dim,#00ff411a);color:var(--vx-primary,#00ff41);font-weight:700;}
+#vxd-ov .no{border:1px solid var(--vx-danger,#ff3b3b);background:transparent;color:var(--vx-danger,#ff3b3b);}
 `;
     document.head.appendChild(st2);
 
-    // ---------- 1) чистка полосы и поиска ----------
     function cleanCore() {
-        const strip = document.getElementById('btn-global-call');
-        if (strip) strip.style.display = 'none';
-        const call = document.getElementById('btn-start-call');
-        if (call) call.style.display = 'none';
-        const toChat = document.getElementById('btn-invite-to-channel');
-        if (toChat) toChat.style.display = 'none';
+        const a = document.getElementById('btn-global-call'); if (a) a.style.display = 'none';
+        const b = document.getElementById('btn-start-call'); if (b) b.style.display = 'none';
+        const c = document.getElementById('btn-invite-to-channel'); if (c) c.style.display = 'none';
     }
 
-    // ---------- 2) шапка ЛС: трубка + три точки ----------
+    // ---------- защита приватных CALL_ комнат ----------
+    if (window.VXVoice && VXVoice.join) {
+        const origJoin = VXVoice.join;
+        VXVoice.join = function (room, open) {
+            if (String(room).indexOf('CALL_') === 0 && !iAmInCallRoom(room)) {
+                VXApp.UI.showToast('⛔ Это закрытый звонок другого узла', 'warn');
+                return;
+            }
+            return origJoin.call(this, room, open);
+        };
+    }
+    const moCall = new MutationObserver(() => {
+        const body = document.getElementById('vc-body');
+        if (!body) return;
+        body.querySelectorAll('.vc-room').forEach(row => {
+            const nm = row.querySelector('.vc-rname');
+            if (nm && nm.textContent.indexOf('CALL_') !== -1 && !iAmInCallRoom(nm.textContent)) row.remove();
+        });
+    });
+    moCall.observe(document.body, { childList: true, subtree: true });
+
+    // ---------- шапка ЛС ----------
     const SVG_PHONE = '<svg viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
     const SVG_DOTS = '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>';
     let callRoom = null;
@@ -163,21 +147,20 @@ if (!window.__vxdmDone) {
         const ch = activeCh();
         const header = headerEl();
         if (!header || !isPrivate(ch)) return;
-        if (header.querySelector('.vxd-hbtn')) return;
         const peer = peerUidOf(ch);
+        if (header.dataset.vxdPeer === peer && header.querySelector('.vxd-hbtn')) return;
+        header.querySelectorAll('.vxd-hbtn').forEach(b => b.remove());
+        header.dataset.vxdPeer = peer;
         const call = document.createElement('button');
-        call.className = 'vxd-hbtn'; call.title = 'Позвонить';
-        call.innerHTML = SVG_PHONE;
-        call.onclick = () => toggleCall(peer);
+        call.className = 'vxd-hbtn'; call.title = 'Позвонить'; call.innerHTML = SVG_PHONE;
+        call.onclick = () => toggleCall(header.dataset.vxdPeer);
         const dots = document.createElement('button');
-        dots.className = 'vxd-hbtn'; dots.title = 'Меню чата';
-        dots.innerHTML = SVG_DOTS;
-        dots.onclick = ev => { ev.stopPropagation(); openMenu(dots, ch, peer); };
-        header.appendChild(call);
-        header.appendChild(dots);
+        dots.className = 'vxd-hbtn'; dots.title = 'Меню чата'; dots.innerHTML = SVG_DOTS;
+        dots.onclick = ev => { ev.stopPropagation(); openMenu(dots, activeCh(), header.dataset.vxdPeer); };
+        header.appendChild(call); header.appendChild(dots);
     }
     function refreshCallBtn() {
-        const b = document.querySelector('.vxd-hbtn');
+        const b = document.querySelector('.chat-header .vxd-hbtn');
         if (!b) return;
         const inCall = !!(callRoom && window.VXVoice && VXVoice.state && VXVoice.state() === callRoom);
         b.classList.toggle('ring', inCall);
@@ -189,38 +172,26 @@ if (!window.__vxdmDone) {
         if (window.VXVoice && VXVoice.join) {
             if (VXVoice.state() === room) { VXVoice.leave(); callRoom = null; refreshCallBtn(); return; }
             callRoom = room;
-            VXApp.Network.transmit({ type: 'dm_call_invite', targetUid: peer, room: room, nick: me().nickname });
+            VXApp.Network.transmit({ type: 'dm_call_invite', targetUid: peer, from: me().uid, room: room, nick: me().nickname });
             VXApp.UI.showToast('📞 Звонок… ждём ответа ' + (activeCh() ? activeCh().name : ''), 'info');
-        } else if (VXApp.WebRTC) {
-            const inp = document.getElementById('search-node-id');
-            if (inp) inp.value = peer;
-            VXApp.WebRTC.initiateCall();
-        } else VXApp.UI.showToast('Модуль звонков не подключён', 'error');
+        } else VXApp.UI.showToast('Голосовой модуль не подключён', 'error');
         refreshCallBtn();
     }
 
-    // ---------- 3) меню трёх точек ----------
-    let menuEl = null, ovEl = null;
-    const closeMenu = () => { if (menuEl) { menuEl.remove(); menuEl = null; } };
+    // ---------- оверлеи принять/отклонить ----------
+    let ovEl = null, menuEl = null;
     const closeOv = () => { if (ovEl) { ovEl.remove(); ovEl = null; } };
-    function openMenu(anchor, ch, peer) {
-        closeMenu();
-        menuEl = document.createElement('div');
-        menuEl.id = 'vxd-menu';
-        menuEl.innerHTML = '<div data-a="info">ℹ Информация</div><div data-a="invite">➕ Пригласить в…</div><div data-a="del">🗑 Удалить чат</div><div data-a="blk" class="danger">⛔ Заблокировать</div>';
-        document.body.appendChild(menuEl);
-        const r = anchor.getBoundingClientRect();
-        menuEl.style.top = Math.min(r.bottom + 6, window.innerHeight - 190) + 'px';
-        menuEl.style.left = Math.max(8, Math.min(r.left - 170, window.innerWidth - 210)) + 'px';
-        menuEl.addEventListener('click', e => {
-            const a = e.target.dataset.a;
-            closeMenu();
-            if (a === 'info') showInfo(ch, peer);
-            if (a === 'invite') showInvite(peer);
-            if (a === 'del') delChat(ch);
-            if (a === 'blk') blockPeer(ch, peer);
-        });
-        setTimeout(() => document.addEventListener('click', closeMenu, { once: true }), 0);
+    const closeMenu = () => { if (menuEl) { menuEl.remove(); menuEl = null; } };
+    function askOverlay(title, text, onOk, onNo, timeout) {
+        closeOv();
+        ovEl = document.createElement('div');
+        ovEl.id = 'vxd-ov';
+        ovEl.innerHTML = '<div class="box"><h3>' + title + '</h3><div class="row" style="cursor:default;">' + text + '</div><div class="btnrow"><button class="ok">ПРИНЯТЬ</button><button class="no">ОТКЛОНИТЬ</button></div></div>';
+        document.body.appendChild(ovEl);
+        const done = fn => () => { closeOv(); if (fn) fn(); };
+        ovEl.querySelector('.ok').onclick = done(onOk);
+        ovEl.querySelector('.no').onclick = done(onNo);
+        if (timeout) setTimeout(() => { if (ovEl) { closeOv(); if (onNo) onNo(); } }, timeout);
     }
     function overlay(html) {
         closeOv();
@@ -231,69 +202,97 @@ if (!window.__vxdmDone) {
         ovEl.addEventListener('click', e => { if (e.target === ovEl) closeOv(); });
         return ovEl;
     }
+
+    // ---------- меню трёх точек ----------
+    function openMenu(anchor, ch, peer) {
+        closeMenu();
+        menuEl = document.createElement('div');
+        menuEl.id = 'vxd-menu';
+        menuEl.innerHTML = '<div data-a="info">ℹ Информация</div><div data-a="invite">➕ Пригласить в…</div><div data-a="del">🗑 Удалить чат</div><div data-a="blk" class="danger">⛔ Заблокировать</div>';
+        document.body.appendChild(menuEl);
+        const r = anchor.getBoundingClientRect();
+        menuEl.style.top = Math.min(r.bottom + 6, window.innerHeight - 190) + 'px';
+        menuEl.style.left = Math.max(8, Math.min(r.left - 170, window.innerWidth - 210)) + 'px';
+        menuEl.addEventListener('click', e => {
+            const a = e.target.dataset.a; closeMenu();
+            if (a === 'info') showInfo(ch, peer);
+            if (a === 'invite') showInvite(peer);
+            if (a === 'del') delChat(ch);
+            if (a === 'blk') blockPeer(ch, peer);
+        });
+        setTimeout(() => document.addEventListener('click', closeMenu, { once: true }), 0);
+    }
     function showInfo(ch, peer) {
         const m = (VXState.ui.membersCache || VXState.ui.members || []).find(x => x.uid === peer) || {};
-        const ov = overlay('<h3>ИНФОРМАЦИЯ</h3>' +
-            '<div class="kv"><span>ник</span><b>' + (m.nickname || ch.name || '?') + '</b></div>' +
-            '<div class="kv"><span>uid</span><b>' + (peer || '?') + '</b></div>' +
-            '<div class="kv"><span>роль</span><b>' + (m.role || 'Узел сети') + '</b></div>' +
-            '<div class="kv"><span>статус</span><b>' + (m.online ? 'в сети' : 'не в сети') + '</b></div>' +
-            '<button class="close">закрыть</button>');
+        const ov = overlay('<h3>ИНФОРМАЦИЯ</h3><div class="kv"><span>ник</span><b>' + (m.nickname || ch.name || '?') + '</b></div><div class="kv"><span>uid</span><b>' + (peer || '?') + '</b></div><div class="kv"><span>роль</span><b>' + (m.role || 'Узел сети') + '</b></div><div class="kv"><span>статус</span><b>' + (m.online ? 'в сети' : 'не в сети') + '</b></div><button class="close">закрыть</button>');
         ov.querySelector('.close').onclick = closeOv;
     }
     function showInvite(peer) {
         const chans = (VXState.ui.channels || []).filter(c => !isPrivate(c));
-        const ov = overlay('<h3>ПРИГЛАСИТЬ В…</h3>' +
-            (chans.length ? chans.map(c => '<div class="row" data-ch="' + c.id + '"># ' + c.name + '</div>').join('') : '<div class="row">нет каналов</div>') +
-            '<button class="close">отмена</button>');
+        const ov = overlay('<h3>ПРИГЛАСИТЬ В…</h3>' + (chans.length ? chans.map(c => '<div class="row" data-ch="' + c.id + '" data-nm="' + c.name + '"># ' + c.name + '</div>').join('') : '<div class="row">нет каналов</div>') + '<button class="close">отмена</button>');
         ov.querySelector('.close').onclick = closeOv;
         ov.querySelectorAll('.row[data-ch]').forEach(row => row.onclick = () => {
-            VXApp.Network.transmit({ type: 'invite_to_channel', targetUid: peer, channelId: row.dataset.ch, fromNick: me().nickname });
-            VXApp.UI.showToast('Приглашение в ' + row.textContent + ' отправлено', 'info');
+            VXApp.Network.transmit({ type: 'vx_chan_invite', targetUid: peer, from: me().uid, channelId: row.dataset.ch, channelName: row.dataset.nm, nick: me().nickname });
+            VXApp.UI.showToast('Приглашение в #' + row.dataset.nm + ' отправлено', 'info');
             closeOv();
         });
     }
-    function delChat(ch) {
-        if (!confirm('Удалить чат с ' + ch.name + '?')) return;
-        VXApp.UI.leaveChannel(ch.id);
-    }
+    function delChat(ch) { if (!confirm('Удалить чат с ' + ch.name + '?')) return; VXApp.UI.leaveChannel(ch.id); }
     function blockPeer(ch, peer) {
-        if (!confirm('Заблокировать ' + ch.name + '? Его сообщения перестанут появляться.')) return;
-        const blk = rd(LS_BLK, []);
-        if (blk.indexOf(peer) === -1) blk.push(peer);
-        wr(LS_BLK, blk);
-        document.querySelectorAll('.msg-wrapper').forEach(w => {
-            const a = w.querySelector('.msg-author');
-            if (a && a.textContent === String(ch.name).replace('@', '')) w.remove();
-        });
+        if (!confirm('Заблокировать ' + ch.name + '?')) return;
+        const blk = rd(LS_BLK, []); if (blk.indexOf(peer) === -1) blk.push(peer); wr(LS_BLK, blk);
+        document.querySelectorAll('.msg-wrapper').forEach(w => { const a = w.querySelector('.msg-author'); if (a && a.textContent === String(ch.name).replace('@', '')) w.remove(); });
         VXApp.UI.showToast('⛔ ' + ch.name + ' заблокирован', 'warn');
     }
-
-    // ---------- 4) фильтр сообщений заблокированных ----------
     const origRenderMsg = VXInterface.prototype.renderMessageHTML;
     VXInterface.prototype.renderMessageHTML = async function (data, skipSave) {
         if (data && data.uid && isBlocked(data.uid) && data.uid !== me().uid) return;
         return origRenderMsg.call(this, data, skipSave);
     };
 
-    // ---------- 5) сеть: входящие звонки ----------
+    // ---------- сеть ----------
+    function addChannelLocal(id, name) {
+        if (VXState.ui.channels.find(c => c.id === id)) return;
+        VXState.ui.channels.push({ id: id, name: name || id, desc: 'Приглашённый канал' });
+        localStorage.setItem('vx_channels', JSON.stringify(VXState.ui.channels.filter(c => !c.isDefault)));
+        VXApp.UI.renderChannels();
+    }
     function onWs(e) {
         let d; try { d = JSON.parse(e.data); } catch (err) { return; }
-        if (!d) return;
+        if (!d || !d.type) return;
         if (d.type === 'dm_call_invite' && d.targetUid === me().uid) {
-            setTimeout(() => {
-                if (!confirm('Входящий звонок от ' + (d.nick || '?') + '. Принять?')) return;
-                callRoom = d.room;
-                VXApp.Network.transmit({ type: 'dm_call_accept', targetUid: d.from, room: d.room });
-                if (window.VXVoice) VXVoice.join(d.room, true);
-                refreshCallBtn();
-            }, 300);
+            askOverlay('ВХОДЯЩИЙ ЗВОНОК', '📞 ' + (d.nick || d.from || '?') + ' зовёт в голосовой звонок',
+                () => {
+                    callRoom = d.room;
+                    VXApp.Network.transmit({ type: 'dm_call_accept', targetUid: d.from, from: me().uid, room: d.room });
+                    if (window.VXVoice) VXVoice.join(d.room, true);
+                    refreshCallBtn();
+                },
+                () => { VXApp.Network.transmit({ type: 'dm_call_reject', targetUid: d.from, from: me().uid, room: d.room }); },
+                30000);
         }
-        if (d.type === 'dm_call_accept' && d.targetUid === me().uid) {
+        else if (d.type === 'dm_call_accept' && d.targetUid === me().uid) {
             callRoom = d.room;
             if (window.VXVoice) VXVoice.join(d.room, true);
             VXApp.UI.showToast('🔗 Соединено', 'info');
             refreshCallBtn();
+        }
+        else if (d.type === 'dm_call_reject' && d.targetUid === me().uid) {
+            callRoom = null; refreshCallBtn();
+            VXApp.UI.showToast('❌ Звонок отклонён', 'warn');
+        }
+        else if (d.type === 'vx_chan_invite' && d.targetUid === me().uid) {
+            askOverlay('ПРИГЛАШЕНИЕ В КАНАЛ', (d.nick || '?') + ' зовёт в #' + (d.channelName || d.channelId),
+                () => {
+                    addChannelLocal(d.channelId, d.channelName);
+                    VXApp.Network.transmit({ type: 'vx_chan_invite_ans', targetUid: d.from, from: me().uid, channelId: d.channelId, ok: true });
+                    VXApp.UI.showToast('Ты в канале #' + (d.channelName || d.channelId), 'info');
+                },
+                () => { VXApp.Network.transmit({ type: 'vx_chan_invite_ans', targetUid: d.from, from: me().uid, channelId: d.channelId, ok: false }); },
+                60000);
+        }
+        else if (d.type === 'vx_chan_invite_ans' && d.targetUid === me().uid) {
+            VXApp.UI.showToast(d.ok ? '✅ Приглашение принято' : '❌ Приглашение отклонено', d.ok ? 'info' : 'warn');
         }
     }
     function hookSocket() {
@@ -304,31 +303,15 @@ if (!window.__vxdmDone) {
         s.addEventListener('message', onWs);
     }
     const origConnect2 = VXNetwork.prototype.connect;
-    VXNetwork.prototype.connect = function (url) {
-        const r = origConnect2.call(this, url);
-        hookSocket();
-        return r;
-    };
+    VXNetwork.prototype.connect = function (url) { const r = origConnect2.call(this, url); hookSocket(); return r; };
 
-    // ---------- цикл ----------
-    function tick() {
-        cleanCore();
-        injectHeader();
-        refreshCallBtn();
-    }
+    function tick() { cleanCore(); injectHeader(); refreshCallBtn(); }
     const origSwitch2 = VXInterface.prototype.switchChannel;
-    VXInterface.prototype.switchChannel = function (id) {
-        const r = origSwitch2.apply(this, arguments);
-        setTimeout(tick, 60);
-        return r;
-    };
+    VXInterface.prototype.switchChannel = function (id) { const r = origSwitch2.apply(this, arguments); setTimeout(tick, 60); return r; };
     window.VXDmCall = { call: toggleCall };
 }
-
-    function init() { rebrand(); buildNetMon(); if (window.VXDmCall) setInterval(() => { cleanCore(); injectHeaderSafe(); refreshCallSafe(); }, 3000); }
-    function injectHeaderSafe() { try { injectHeader(); } catch (e) {} }
-    function refreshCallSafe() { try { refreshCallBtn(); } catch (e) {} }
+    function init() { rebrand(); buildNetMon(); setInterval(() => { cleanCore(); try { injectHeader(); refreshCallBtn(); } catch (e) {} }, 3000); }
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
-    setTimeout(() => { cleanCore(); }, 800);
+    setTimeout(cleanCore, 800);
 })();
