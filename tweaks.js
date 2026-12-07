@@ -1,10 +1,10 @@
-// ===================== VDEX TWEAKS v4 (VXDMPACK4) =====================
-// v2-функционал (ребрендинг, netmon, тосты, Xal) + DM-пакет с исправлениями:
-// 1) CALL_* комнаты скрыты из списка голосовых и закрыты для чужих (guard join).
-// 2) В пакетах звонка теперь есть from — ответ доходит до звонящего.
-// 3) Кнопки шапки ЛС следят за активным собеседником (dataset, без старых замыканий).
-// 4) Нормальные оверлеи «Принять/Отклонить» для звонка и приглашения в канал.
-// 5) Убрать тег vx-dmcall.js из index.html (файл не нужен, всё здесь).
+// ===================== VDEX TWEAKS v5 (VXDMPACK5) =====================
+// v4 + три новых блока:
+// 1) ЛОКДАУН ГОЛОСА: список комнат с кнопками «Войти» вычищен из модалки, войти можно
+//    только в комнату своего канала (подканал) или в свой CALL_ звонок.
+// 2) Панель «О канале» справа скрыта вместе с кнопкой (i).
+// 3) В настройках канала новая вкладка «ПОЛЬЗОВАТЕЛИ» — все узлы сети (онлайн и офлайн),
+//    с копированием ID и входом в ЛС.
 (function () {
 const style = document.createElement('style');
 style.textContent = `#netmon { border-bottom: 1px solid var(--border-color); background: rgba(0,0,0,.25); padding: 8px 20px; display: flex; flex-direction: column; gap: 4px; font-family: var(--font-mono); font-size: 10px; color: #888; } .nm-row { display: flex; justify-content: space-between; gap: 10px; } .nm-label { color: #555; letter-spacing: 1px; }`;
@@ -59,7 +59,7 @@ document.head.appendChild(style);
     const origHist = VXAIInterface.prototype.renderHistory;
     VXAIInterface.prototype.renderHistory = function () { const r = origHist.call(this); rebrand(); return r; };
 
-// ===================== DM CALLS PACK v4 =====================
+// ===================== DM CALLS PACK v5 =====================
 if (!window.__vxdmDone) {
     window.__vxdmDone = true;
     const LS_BLK = 'vx_blocked';
@@ -82,6 +82,8 @@ if (!window.__vxdmDone) {
     const st2 = document.createElement('style');
     st2.textContent = `
 #btn-global-call{display:none !important;}
+#right-panel{display:none !important;}
+#btn-toggle-rp{display:none !important;}
 #reply-bar{position:fixed !important;left:0 !important;right:0 !important;bottom:64px !important;top:auto !important;width:auto !important;transform:none !important;z-index:60;margin:0 !important;border-radius:0 !important;}
 .vxd-hbtn{width:34px;height:34px;margin-left:6px;border-radius:9px;border:1px solid var(--border-color,#333);background:var(--panel-color,#161616);color:var(--vx-primary,#ccc);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;}
 .vxd-hbtn:hover{border-color:var(--vx-primary,#00ff41);}
@@ -112,30 +114,95 @@ if (!window.__vxdmDone) {
         const a = document.getElementById('btn-global-call'); if (a) a.style.display = 'none';
         const b = document.getElementById('btn-start-call'); if (b) b.style.display = 'none';
         const c = document.getElementById('btn-invite-to-channel'); if (c) c.style.display = 'none';
+        const rp = document.getElementById('btn-toggle-rp'); if (rp) rp.style.display = 'none';
     }
 
-    // ---------- защита приватных CALL_ комнат ----------
-    if (window.VXVoice && VXVoice.join) {
-        const origJoin = VXVoice.join;
+    // ---------- ЛОКДАУН ГОЛОСА: никаких чужих комнат и никакого списка ----------
+    function allowRoom(room) {
+        if (!room) return false;
+        if (String(room).indexOf('CALL_') === 0) return iAmInCallRoom(room);
+        return (VXState.ui.channels || []).some(c => c.id === room);
+    }
+    function lockVoice() {
+        if (!window.VXVoice || VXVoice.__locked) return;
+        VXVoice.__locked = true;
+        const oj = VXVoice.join;
         VXVoice.join = function (room, open) {
-            if (String(room).indexOf('CALL_') === 0 && !iAmInCallRoom(room)) {
-                VXApp.UI.showToast('⛔ Это закрытый звонок другого узла', 'warn');
-                return;
-            }
-            return origJoin.call(this, room, open);
+            if (!allowRoom(room)) { VXApp.UI.showToast('⛔ Вход только через подканал своего канала', 'warn'); return; }
+            return oj.call(this, room, open);
         };
     }
-    const moCall = new MutationObserver(() => {
+    setInterval(lockVoice, 1500);
+    const moVoice = new MutationObserver(() => {
         const body = document.getElementById('vc-body');
-        if (!body) return;
-        body.querySelectorAll('.vc-room').forEach(row => {
-            const nm = row.querySelector('.vc-rname');
-            if (nm && nm.textContent.indexOf('CALL_') !== -1 && !iAmInCallRoom(nm.textContent)) row.remove();
-        });
+        if (!body || !window.VXVoice) return;
+        if (!VXVoice.state() && (body.querySelector('.vc-room') || body.querySelector('button'))) {
+            body.innerHTML = '<div style="font-size:11px;color:var(--vx-primary,#00ff41);opacity:.7;padding:10px 4px;line-height:1.7;font-family:var(--font-mono);">Голос живёт подканалами: раскрой канал слева и войди в его строку «🔊 голосовой». Общий список комнат отключён — подключиться к чужому разговору нельзя.</div>';
+        }
     });
-    moCall.observe(document.body, { childList: true, subtree: true });
+    moVoice.observe(document.body, { childList: true, subtree: true });
 
-    // ---------- шапка ЛС ----------
+    // ---------- «ПОЛЬЗОВАТЕЛИ» в настройках канала ----------
+    function membersList() {
+        const list = (VXState.ui.membersCache || VXState.ui.members || []).slice();
+        list.sort((a, b) => (b.online ? 1 : 0) - (a.online ? 1 : 0) || String(a.nickname || '').localeCompare(String(b.nickname || '')));
+        return list;
+    }
+    function renderUsersPane() {
+        const pane = document.getElementById('vxcu-pane');
+        if (!pane) return;
+        const list = membersList();
+        const tab = document.getElementById('vxcu-tab');
+        if (tab) tab.textContent = 'Пользователи (' + list.length + ')';
+        pane.innerHTML = '<div class="vxcs-sec">Все узлы сети: онлайн и офлайн</div>' +
+            (list.length ? list.map(m =>
+                '<div style="display:flex;align-items:center;gap:8px;border:1px solid var(--border-color,#222);border-radius:8px;padding:7px 8px;margin-bottom:6px;">' +
+                '<span style="width:10px;height:10px;border-radius:50%;background:' + (m.online ? 'var(--vx-primary,#00ff41)' : '#444') + ';flex:none;"></span>' +
+                '<span style="flex:1;font-size:12px;color:#c8c8d8;font-family:var(--font-mono);">' + (m.nickname || m.uid) +
+                '<span style="display:block;font-size:9px;color:#666;">' + (m.role || 'узел') + ' · ' + (m.uid || '') + '</span></span>' +
+                '<button class="btn-modal btn-cancel vxcu-cp" data-uid="' + (m.uid || '') + '" style="padding:4px 8px;font-size:10px;">ID</button>' +
+                '<button class="btn-modal btn-submit vxcu-dm" data-uid="' + (m.uid || '') + '" data-nick="' + (m.nickname || '') + '" style="padding:4px 8px;font-size:10px;">ЛС</button></div>'
+            ).join('') : '<div style="font-size:11px;color:#666;">Кэш узлов пока пуст.</div>');
+    }
+    function injectUsersTab() {
+        const modal = document.getElementById('vx-chset-modal');
+        if (!modal || !modal.classList.contains('active')) return;
+        const tabs = modal.querySelector('.vxcs-tabs');
+        if (!tabs || document.getElementById('vxcu-tab')) return;
+        const b = document.createElement('button');
+        b.id = 'vxcu-tab'; b.textContent = 'Пользователи';
+        tabs.appendChild(b);
+        const pane = document.createElement('div');
+        pane.id = 'vxcu-pane'; pane.style.display = 'none';
+        modal.querySelector('.modal-body').appendChild(pane);
+        const cust = document.getElementById('vxcs-cust'), set = document.getElementById('vxcs-set');
+        b.onclick = () => {
+            renderUsersPane();
+            if (cust) cust.style.display = 'none';
+            if (set) set.style.display = 'none';
+            pane.style.display = '';
+            tabs.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b));
+        };
+        const hidePane = () => { pane.style.display = 'none'; b.classList.remove('sel'); };
+        const t1 = document.getElementById('vxcs-tab-cust'), t2 = document.getElementById('vxcs-tab-set');
+        if (t1) t1.addEventListener('click', hidePane);
+        if (t2) t2.addEventListener('click', hidePane);
+        pane.addEventListener('click', e => {
+            const cp = e.target.closest('.vxcu-cp');
+            if (cp) { navigator.clipboard?.writeText(cp.dataset.uid); VXApp.UI.showToast('ID скопирован', 'info'); return; }
+            const dm = e.target.closest('.vxcu-dm');
+            if (dm) { modal.classList.remove('active'); VXApp.UI.openPrivateChat(dm.dataset.uid, dm.dataset.nick); }
+        });
+        renderUsersPane();
+    }
+    const moUsers = new MutationObserver(() => injectUsersTab());
+    moUsers.observe(document.body, { childList: true, subtree: true });
+    setInterval(() => {
+        const m = document.getElementById('vx-chset-modal');
+        if (m && m.classList.contains('active')) { injectUsersTab(); if (document.getElementById('vxcu-pane').style.display !== 'none') renderUsersPane(); }
+    }, 2000);
+
+    // ---------- шапка ЛС: трубка + три точки ----------
     const SVG_PHONE = '<svg viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"/></svg>';
     const SVG_DOTS = '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>';
     let callRoom = null;
@@ -202,8 +269,6 @@ if (!window.__vxdmDone) {
         ovEl.addEventListener('click', e => { if (e.target === ovEl) closeOv(); });
         return ovEl;
     }
-
-    // ---------- меню трёх точек ----------
     function openMenu(anchor, ch, peer) {
         closeMenu();
         menuEl = document.createElement('div');
